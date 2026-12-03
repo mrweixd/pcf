@@ -1,0 +1,72 @@
+package consumer
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"golang.org/x/oauth2"
+
+	"github.com/free5gc/openapi"
+	"github.com/free5gc/openapi/models"
+	pcfctx "github.com/free5gc/pcf/internal/context"
+	"github.com/free5gc/pcf/pkg/factory"
+)
+
+func TestLiveBSFBinding(t *testing.T) {
+	cfg, err := factory.ReadConfig(os.Getenv("LIVE_PCF_CONFIG"))
+	require.NoError(t, err)
+	factory.PcfConfig = cfg
+	ctx := &pcfctx.PCFContext{
+		NfId: os.Getenv("PCF_NF_INSTANCE_ID"), NrfUri: cfg.Configuration.NrfUri,
+		NrfCertPem: os.Getenv("LIVE_NRF_CERT"), RegisterIPv4: "127.0.0.7", SBIPort: 8000,
+	}
+	enabled := os.Getenv("LIVE_MODE") == "on"
+	require.NoError(t, ctx.SetOAuth2Required(enabled))
+	c := newTestConsumer(t, ctx)
+	c.pcf.(*testPcf).cfg = cfg
+	instance, root, err := c.nbsfService.selectBSF()
+	require.NoError(t, err)
+	require.NotEmpty(t, instance.NfInstanceId)
+	session := &pcfctx.UeSmPolicyData{PolicyContext: &models.Pcf_SMPolCtrl_SmPolicyContextData{
+		Supi: "imsi-208930000000001", Dnn: "internet", Ipv4Address: "10.60.0.1",
+		SliceInfo: &models.Snssai{Sst: 1, Sd: "010203"},
+	}}
+	id, err := c.RegisterPCFBinding(session)
+	require.NoError(t, err)
+	require.NotEmpty(t, id)
+	t.Logf("created binding %s", id)
+	read := func(auth bool, status int, ip string) {
+		t.Helper()
+		req, reqErr := http.NewRequestWithContext(t.Context(), http.MethodGet, root+"/nbsf-management/v1/pcfBindings/"+id, nil)
+		require.NoError(t, reqErr)
+		if auth {
+			tokCtx, _, tokErr := ctx.GetTokenCtxForNFInstance(models.Nrf_NFMgmt_ServiceName_NBSF_MANAGEMENT,
+				models.Nrf_NFMgmt_NFType_BSF, instance.NfInstanceId)
+			require.NoError(t, tokErr)
+			token, tokErr := tokCtx.Value(openapi.ContextOAuth2).(oauth2.TokenSource).Token()
+			require.NoError(t, tokErr)
+			token.SetAuthHeader(req)
+		}
+		resp, readErr := http.DefaultClient.Do(req)
+		require.NoError(t, readErr)
+		defer resp.Body.Close()
+		require.Equal(t, status, resp.StatusCode)
+		if status == http.StatusOK {
+			var b models.Bsf_Mgmt_PcfBinding
+			require.NoError(t, json.NewDecoder(resp.Body).Decode(&b))
+			require.Equal(t, ip, b.Ipv4Addr)
+			require.Equal(t, ctx.NfId, b.PcfId)
+		}
+	}
+	if enabled { read(false, http.StatusUnauthorized, "") }
+	read(enabled, http.StatusOK, "10.60.0.1")
+	session.PolicyContext.Ipv4Address = "10.60.0.2"
+	require.NoError(t, c.UpdatePCFBinding(id, session))
+	read(enabled, http.StatusOK, "10.60.0.2")
+	require.NoError(t, c.DeletePCFBinding(id))
+	read(enabled, http.StatusNotFound, "")
+	t.Logf("binding %s read, updated, deleted and confirmed absent", id)
+}

@@ -1,0 +1,76 @@
+name: BSF OAuth candidate verification
+on:
+  push:
+    branches: ['validation/live-bsf-oauth-20261203']
+permissions:
+  contents: read
+jobs:
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { repo: mrweixd/pcf, ref: c5812b75406dfa4731f9a1919b3c55f507daaea2 }
+          - { repo: mrweixd/bsf, ref: 36e19f504c170dbd84c9a3781a44c622b942aaac }
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.ref }}
+          path: candidate
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.2'
+          cache-dependency-path: candidate/go.sum
+      - working-directory: candidate
+        run: go test -race -count=1 -timeout 12m ./...
+  binding:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      mongo:
+        image: mongo:7
+        ports: ['27017:27017']
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok'"
+          --health-interval 5s --health-timeout 4s --health-retries 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ['off', 'on']
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          repository: mrweixd/pcf
+          ref: c5812b75406dfa4731f9a1919b3c55f507daaea2
+          path: pcf
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          repository: mrweixd/bsf
+          ref: 36e19f504c170dbd84c9a3781a44c622b942aaac
+          path: bsf
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          repository: free5gc/nrf
+          ref: daceecf54640580d18074479608b9058ca3fbc94
+          path: nrf
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          repository: free5gc/free5gc
+          ref: 5ab2b60f1b65a5b766defa0405684ab2a7f2c517
+          path: configs
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.2'
+          cache-dependency-path: pcf/go.sum
+      - run: bash validation/verify.sh "${{ matrix.mode }}"
