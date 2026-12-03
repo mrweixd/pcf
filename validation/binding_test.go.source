@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+ "strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -30,6 +31,7 @@ func TestLiveBSFBinding(t *testing.T) {
 	instance, root, err := c.nbsfService.selectBSF()
 	require.NoError(t, err)
 	require.NotEmpty(t, instance.NfInstanceId)
+ require.NoError(t, os.WriteFile(os.Getenv("LIVE_BSF_ID"), []byte(instance.NfInstanceId), 0600))
 	session := &pcfctx.UeSmPolicyData{PolicyContext: &models.Pcf_SMPolCtrl_SmPolicyContextData{
 		Supi: "imsi-208930000000001", Dnn: "internet", Ipv4Address: "10.60.0.1",
 		SliceInfo: &models.Snssai{Sst: 1, Sd: "010203"},
@@ -61,7 +63,21 @@ func TestLiveBSFBinding(t *testing.T) {
 			require.Equal(t, ctx.NfId, b.PcfId)
 		}
 	}
-	if enabled { read(false, http.StatusUnauthorized, "") }
+	if enabled {
+        read(false, http.StatusUnauthorized, "")
+        for _, method := range []string{"PATCH","DELETE"} {
+            req, err := http.NewRequestWithContext(t.Context(), method, root+"/nbsf-management/v1/pcfBindings/"+id, strings.NewReader(`{"ipv4Addr":"10.60.0.99"}`))
+            require.NoError(t, err)
+            req.Header.Set("Content-Type","application/json")
+            resp, err := http.DefaultClient.Do(req)
+            require.NoError(t, err)
+            resp.Body.Close()
+            require.Equal(t, 401, resp.StatusCode)
+            require.Equal(t, `Bearer realm="http://127.0.0.15:8000/nbsf-management/v1"`, resp.Header.Get("WWW-Authenticate"))
+            read(true, http.StatusOK, "10.60.0.1")
+            t.Logf("unauthorized %s rejected; binding unchanged", method)
+        }
+    }
 	read(enabled, http.StatusOK, "10.60.0.1")
 	session.PolicyContext.Ipv4Address = "10.60.0.2"
 	require.NoError(t, c.UpdatePCFBinding(id, session))
