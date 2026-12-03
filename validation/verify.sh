@@ -45,9 +45,27 @@ seen(){
 for _ in {1..100}; do if seen PATCH; then break; fi; sleep 1; done
 seen PATCH || { echo 'BSF heartbeat PATCH missing'; exit 1; }
 echo "NRF accepted heartbeat for $id"
+headers=()
+if [[ "$mode" == on ]]; then
+  issuer=$(cat "$LIVE_BSF_ID.nrf")
+  curl -fsS --max-time 8 -d "grant_type=client_credentials&nfInstanceId=$PCF_NF_INSTANCE_ID&nfType=PCF&targetNfType=NRF&targetNfInstanceId=$issuer&scope=nnrf-disc" 'http://127.0.0.10:8000/oauth2/token' | jq -er '"Authorization: Bearer "+(.access_token|select(length>0))' > auth.header
+  headers=(-H "@auth.header")
+fi
+discover(){
+  curl -sS --max-time 8 "${headers[@]}" -o discovery.json -w '%{http_code}' 'http://127.0.0.10:8000/nnrf-disc/v1/nf-instances?target-nf-type=BSF&requester-nf-type=PCF'
+}
+[[ "$(discover)" == 200 ]]
+jq -e --arg id "$id" 'any(.nfInstances[]; .nfInstanceId==$id)' discovery.json
 kill -TERM "${children[1]}"
 wait "${children[1]}"
 seen DELETE || { echo 'NRF deregistration DELETE missing'; exit 1; }
+status=$(discover)
+case "$status" in
+  200) jq -e --arg id "$id" '(.nfInstances | type == "array") and all(.nfInstances[]; .nfInstanceId!=$id)' discovery.json ;;
+  404) jq -e '.status==404 and (.cause=="NF_NOT_FOUND" or .cause=="NRF_NF_NOT_FOUND")' discovery.json ;;
+  *) echo "Unexpected NRF discovery status $status"; exit 1 ;;
+esac
+echo "NRF discovery confirmed presence before termination and absence afterwards"
 mongo=$(docker ps --filter ancestor=mongo:7 -q)
 [[ -n "$mongo" ]]
 docker exec "$mongo" mongosh --quiet free5gc --eval "if(db.NfProfile.countDocuments({nfInstanceId:'$id'})!==0 || db.NfProfile.countDocuments({nfType:'PCF'})===0) quit(1)"

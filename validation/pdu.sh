@@ -26,7 +26,30 @@ p=Path(sys.argv[1])
 s=p.read_text().replace('import (','import (\n "os"')
 mark='// send NAS PDU Session Release Request'
 assert s.count(mark)==1
-p.write_text(s.replace(mark,'''require.NoError(t, os.WriteFile("/root/test/pdu.ready", []byte("ready"), 0644))
+setup = "// send NGAP PDU Session Resource Setup Response"
+assert s.count(setup) == 1
+s=s.replace(setup, """wire, err := ngapMessage.Parse(recvMsg[:n])
+    require.NoError(t, err)
+    setup, ok := wire.(*ngapMessage.PDUSessionResourceSetupRequest)
+    require.True(t, ok)
+    require.NotNil(t, setup.PDUSessionResourceSetupListSUReq)
+    require.Len(t, setup.PDUSessionResourceSetupListSUReq.List, 1)
+    payload := setup.PDUSessionResourceSetupListSUReq.List[0].PDUSessionNASPDU
+    if payload == nil { payload = setup.NASPDU }
+    require.NotNil(t, payload)
+    nas, err := nasMessage.Parse(payload.Value, ue.NewSecCtx())
+    require.NoError(t, err)
+    dl, ok := nas.(*nasMessage.DLNASTransport)
+    require.True(t, ok)
+    require.NotNil(t, dl.PayloadCntr)
+    gsm, err := nasMessage.ParseGSM(dl.PayloadCntr.Contents)
+    require.NoError(t, err)
+    accept, ok := gsm.(*nasMessage.PDUSessEstAccept)
+    require.True(t, ok)
+    addr, err := GetPDUAddress(accept)
+    require.NoError(t, err)
+    """+setup)
+p.write_text(s.replace(mark,'''require.NoError(t, os.WriteFile("/root/test/pdu.ready", []byte(addr.String()), 0644))
     require.Eventually(t, func() bool { _, err := os.Stat("/root/test/pdu.release"); return err == nil }, 60*time.Second, 100*time.Millisecond)
     '''+mark))
 PY
@@ -84,7 +107,8 @@ if [[ "$mode" == on ]]; then
   curl -fsS --max-time 8 -d "grant_type=client_credentials&nfInstanceId=$PCF_NF_INSTANCE_ID&nfType=PCF&targetNfType=BSF&targetNfInstanceId=$target&scope=nbsf-management" "http://$nrfip:8000/oauth2/token" | jq -er '"Authorization: Bearer "+(.access_token|select(length>0))' > "$run/auth"
   auth=(-H "@$run/auth")
 fi
-curl -fsS --max-time 8 "${auth[@]}" "$url" | jq -e --arg p "$PCF_NF_INSTANCE_ID" '.dnn=="internet" and .supi=="imsi-208930000000001" and .pcfId==$p and (.ipv4Addr|startswith("10.60."))'
+curl -fsS --max-time 8 "${auth[@]}" "$url" | jq -e --arg p "$PCF_NF_INSTANCE_ID" --arg ip "$(cat test/pdu.ready)" '.dnn=="internet" and .supi=="imsi-208930000000001" and .pcfId==$p and .ipv4Addr==$ip'
+echo "BSF IPv4 matches UE NAS assignment $(cat test/pdu.ready)"
 touch test/pdu.release
 wait "$testpid" || { cat "$run/test.log"; exit 1; }
 grep -F -- '--- PASS: TestPDUSessionReleaseRequest' "$run/test.log"
