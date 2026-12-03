@@ -60,8 +60,10 @@ kill -TERM "${children[1]}"
 wait "${children[1]}"
 seen DELETE || { echo 'NRF deregistration DELETE missing'; exit 1; }
 status=$(discover)
+echo "Discovery after deregistration: HTTP $status"
+jq -c '{keys:keys,instancesType:(.nfInstances|type),present:has("nfInstances"),cause,status,validityPeriod}' discovery.json
 case "$status" in
-  200) jq -e --arg id "$id" '(.nfInstances | type == "array") and all(.nfInstances[]; .nfInstanceId!=$id)' discovery.json ;;
+  200) jq -e --arg id "$id" 'has("validityPeriod") and (.nfInstances==null or (.nfInstances|type)=="array") and all((.nfInstances // [])[]; .nfInstanceId!=$id)' discovery.json ;;
   404) jq -e '.status==404 and (.cause=="NF_NOT_FOUND" or .cause=="NRF_NF_NOT_FOUND")' discovery.json ;;
   *) echo "Unexpected NRF discovery status $status"; exit 1 ;;
 esac
